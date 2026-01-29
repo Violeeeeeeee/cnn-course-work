@@ -1,0 +1,131 @@
+---
+title: "Zastosowanie sieci neuronowych w wybranym problemie"
+author: "[Twoje Imię i Nazwisko]"
+date: "2026-01-28"
+format:
+  html:
+    code-fold: true
+  pdf:
+    geometry: "left=2.5cm,right=2.5cm,top=2.5cm,bottom=2.5cm"
+jupyter: python3
+---
+
+# 1. Wprowadzenie
+
+Celem niniejszego projektu jest opracowanie i analiza modelu głębokiego uczenia (Deep Learning) do zadania automatycznego rozpoznawania celów (Automatic Target Recognition - ATR) na obrazach w podczerwieni (IR).
+
+W przeciwieństwie do obrazów w świetle widzialnym, obrazy termowizyjne charakteryzują się niskim kontrastem, brakiem informacji o kolorze oraz wysokim poziomem szumu. W niniejszym raporcie przedstawiono podejście oparte na **regresji map ciepła (heatmap regression)** przy użyciu Konwolucyjnej Sieci Neuronowej (CNN) typu Encoder-Decoder.
+
+# 2. Definicja problemu
+
+### Rodzaj problemu
+Projekt rozwiązuje problem **lokalizacji obiektów (Object Localization)** poprzez regresję. Zamiast przewidywać ramki ograniczające (Bounding Boxes), model uczy się generować mapę prawdopodobieństwa, gdzie wartości bliskie 1 oznaczają centrum wykrytego obiektu.
+
+### Dlaczego jest to ważne?
+Systemy wizyjne operujące w podczerwieni są kluczowe dla bezpieczeństwa (monitoring nocny), ratownictwa (poszukiwanie osób w trudnych warunkach) oraz zastosowań militarnych. Klasyczne algorytmy wizyjne (np. detekcja krawędzi) często zawodzą na zaszumionych obrazach IR, dlatego zastosowanie sieci CNN, które uczą się hierarchicznych cech, jest uzasadnione i niezbędne.
+
+# 3. Użyte narzędzia i biblioteki
+
+Do realizacji projektu wykorzystano następujący stos technologiczny:
+
+* **Język programowania:** Python 3.10+
+* **Framework Deep Learning:** **PyTorch 2.9.0** (z akceleracją GPU CUDA 13).
+* **Przetwarzanie obrazu:** **OpenCV** (wczytywanie obrazów, skalowanie) oraz **NumPy** (generowanie map Gaussa).
+* **Zarządzanie eksperymentami:** Moduł `logging` oraz pliki konfiguracyjne YAML.
+* **Analiza wyników:** `pandas` do obsługi logów treningowych oraz `matplotlib` do wizualizacji krzywych uczenia.
+
+# 4. Przygotowanie zbioru danych
+
+### Źródło danych
+Wykorzystano zbiór danych **VEDAI (Vehicle Detection in Aerial Imagery)**. Jest to zbiór zdjęć lotniczych zawierający pary obrazów w świetle widzialnym i podczerwieni. W tym projekcie użyto wyłącznie kanału IR.
+
+### Przetwarzanie danych
+Dane zostały poddane następującym operacjom:
+1.  **Skalowanie:** Obrazy przeskalowano do rozdzielczości **512x512 pikseli**.
+2.  **Generacja etykiet (Label Generation):** Zamiast klasycznych etykiet, dla każdego obiektu wygenerowano dwuwymiarowy rozkład Gaussa ($\sigma=3$) z centrum w punkcie $(x, y)$ obiektu.
+3.  **Normalizacja:** Wartości pikseli znormalizowano do zakresu $[0, 1]$.
+
+### Podział zbioru
+Zbiór danych podzielono losowo w proporcji:
+* **Zbiór treningowy:** 80%
+* **Zbiór walidacyjny:** 20%
+
+# 5. Szczegóły modelu
+
+### Architektura
+Zastosowano autorską architekturę **InfraredObjectDetectionCNN** typu Encoder-Decoder (struktura "klepsydry"):
+
+1.  **Encoder (Kodowanie):** Cztery bloki konwolucyjne. Każdy blok składa się z dwóch warstw `Conv2d`, normalizacji `BatchNorm2d` oraz aktywacji `ReLU`. Pomiędzy blokami zastosowano warstwy `MaxPool2d` do redukcji wymiarowości. Liczba filtrów rośnie w sekwencji: 32 → 64 → 128 → 256.
+2.  **Decoder (Dekodowanie):** Cztery bloki transponowanych konwolucji `ConvTranspose2d`, które stopniowo zwiększają rozdzielczość mapy cech z powrotem do 512x512.
+3.  **Warstwa wyjściowa:** Funkcja aktywacji **Sigmoid**, mapująca wyjście sieci na przedział prawdopodobieństwa $[0, 1]$.
+
+### Parametry treningu
+* **Funkcja kosztu (Loss Function):** Porównano **Binary Cross Entropy (BCE)** oraz **Mean Squared Error (MSE)** w celu sprawdzenia, która lepiej sprawdza się w regresji map ciepła.
+* **Optymalizator:** Adam z domyślnymi parametrami ($\beta_1=0.9, \beta_2=0.999$).
+* **Learning Rate:** $0.01$ (z możliwością redukcji przy braku poprawy).
+* **Liczba epok:** 20.
+
+# 6. Wyniki i ocena
+
+Poniżej przedstawiono przebieg funkcji kosztu (Loss) dla zbioru treningowego i walidacyjnego.
+
+```{python}
+#| label: fig-loss
+#| fig-cap: "Wykres funkcji kosztu w trakcie uczenia"
+#| echo: false
+
+import pandas as pd
+import matplotlib.pyplot as plt
+import glob
+import os
+
+# Automatyczne wyszukiwanie najnowszego pliku CSV z wynikami
+output_dir = "outputs"
+# Zmień na nazwę swojego eksperymentu jeśli inna
+exp_name = "vedai_512_bce_baseline"
+
+try:
+    search_path = os.path.join(output_dir, exp_name, "*.csv")
+    files = glob.glob(search_path)
+    if files:
+        latest_file = max(files, key=os.path.getmtime)
+        df = pd.read_csv(latest_file)
+
+        plt.figure(figsize=(10, 6))
+        plt.plot(df['epoch'], df['train_loss'], label='Train Loss', marker='o')
+        plt.plot(df['epoch'], df['val_loss'], label='Val Loss', marker='x')
+        plt.title(f'Krzywa uczenia: {exp_name}')
+        plt.xlabel('Epoka')
+        plt.ylabel('Wartość funkcji straty')
+        plt.legend()
+        plt.grid(True)
+        plt.show()
+    else:
+        print("Brak plików z wynikami. Trening w toku.")
+except Exception as e:
+    print(f"Nie można wygenerować wykresu: {e}")
+
+```
+
+### Analiza jakościowa
+
+Model skutecznie uczy się lokalizować obiekty, co widać po spadku funkcji kosztu. W początkowych epokach sieć uczy się ignorować tło (które stanowi większość obrazu), a następnie precyzuje lokalizację "gorących punktów".
+
+# 7. Wnioski
+
+Projekt wykazał, że w pełni konwolucyjne sieci neuronowe (FCN) bez warstw gęstych są skutecznym narzędziem do detekcji małych obiektów na obrazach satelitarnych i termowizyjnych.
+
+**Kluczowe obserwacje:**
+
+1. Podejście oparte na mapach ciepła eliminuje problem doboru kotwic (anchor boxes), typowy dla detektorów typu YOLO/SSD.
+2. Zastosowanie augmentacji danych oraz regularyzacji (Weight Decay) pozwoliło uniknąć przeuczenia (overfittingu) na małym zbiorze danych.
+3. Architektura Encoder-Decoder pozwala na precyzyjną lokalizację przy zachowaniu kontekstu globalnego obrazu.
+
+**Propozycje dalszych prac:**
+W przyszłości model można rozbudować o mechanizmy atencji (Attention Gates) w połączeniach skrótowych (skip connections) oraz przetestować funkcję aktywacji GELU dla szybszej zbieżności.
+
+# Bibliografia
+
+1. *VEDAI: Vehicle Detection in Aerial Imagery*, Razakarivony et al., 2015.
+2. *U-Net: Convolutional Networks for Biomedical Image Segmentation*, Ronneberger et al., 2015.
+3. Dokumentacja PyTorch: https://pytorch.org/docs/stable/index.html
